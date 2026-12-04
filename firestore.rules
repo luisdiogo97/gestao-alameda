@@ -1,5 +1,5 @@
 rules_version = '2';
-// Regras da Gestão da Quinta da Alameda.
+// Regras da Gestão da Quinta da Alameda e do Armazém (produto acabado).
 // Papéis em config/utilizadores { membros: { <uid>: { papel } } }.
 //   Administrador: tudo.  Enóloga e gestora: tudo menos mudar papéis.
 //   Adegueiro: tudo menos faturas, clientes, despesas, tesouraria, orçamento e custos.
@@ -12,9 +12,16 @@ service cloud.firestore {
     function gestor() { return papel() in ['Administrador', 'Enóloga e gestora']; }
     function admin() { return papel() == 'Administrador'; }
 
+    // ---------- Armazém (produto acabado): coleções arm_* ----------
+    // Acesso em arm_acesso/gestores { ids: {uid: true} (Admin), perms: {uid: {...}} (utilizadores) }.
+    function armA() { return get(/databases/$(database)/documents/arm_acesso/gestores).data; }
+    function armTem() { return exists(/databases/$(database)/documents/arm_acesso/gestores); }
+    function armAdm() { return signed() && armTem() && (request.auth.uid in armA().get('ids', {})); }
+    function armOk() { return signed() && armTem() && ((request.auth.uid in armA().get('ids', {})) || (request.auth.uid in armA().get('perms', {}))); }
+
     // Dados da adega, vinha, stock, matéria seca, enológicos, enoturismo, azeite…
     match /{col}/{id} {
-      allow read, write: if member() && !(col in ['faturas', 'clientes', 'despesas', 'ts_linhas', 'orcamento', 'config', 'perfis', 'registo']);
+      allow read, write: if member() && !col.matches('arm_.*') && !(col in ['faturas', 'clientes', 'despesas', 'ts_linhas', 'orcamento', 'config', 'perfis', 'registo']);
     }
     // Dados financeiros: só administradores e enóloga/gestora
     match /faturas/{id}   { allow read, write: if gestor(); }
@@ -35,9 +42,25 @@ service cloud.firestore {
       allow create: if id == 'dono' && signed() && request.resource.data.uid == request.auth.uid
         && getAfter(/databases/$(database)/documents/config/utilizadores).data.membros[request.auth.uid].papel == 'Administrador';
     }
+    // Armazém: dados (vinhos, movimentos, zonas, preços…) para quem tem acesso ao armazém
+    match /{col}/{id} {
+      allow read, write: if col.matches('arm_.*') && !(col in ['arm_acesso', 'arm_pessoas']) && armOk();
+    }
+    match /arm_acesso/{id} {
+      allow read: if signed();
+      allow update, delete: if armAdm();
+      // a primeira vez: o administrador da gestão cria o acesso do armazém (importação)
+      allow create: if id == 'gestores' && (admin() || armAdm())
+        && (request.auth.uid in request.resource.data.ids);
+    }
+    match /arm_pessoas/{uid} {
+      allow read: if armOk() || (signed() && request.auth.uid == uid);
+      allow write: if signed() && request.auth.uid == uid;
+      allow delete: if armAdm();
+    }
     // Perfis (nome e email de quem entrou)
     match /perfis/{uid} {
-      allow read: if gestor() || (signed() && request.auth.uid == uid);
+      allow read: if gestor() || armOk() || (signed() && request.auth.uid == uid);
       allow write: if signed() && request.auth.uid == uid;
     }
     // Registo de alterações de cada pessoa
